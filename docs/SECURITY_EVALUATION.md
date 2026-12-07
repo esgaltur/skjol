@@ -19,10 +19,10 @@ The suite performs two attacks:
 
 1. **Static text recovery** searches all distributed Python files for unique
    canary values and original identifiers.
-2. **Dynamic runtime interposition** replaces Python's `eval`, `marshal.loads`,
-   and `exec` functions. It changes the decrypted anti-debug metadata, captures
-   the decrypted code object, executes it, and inspects runtime globals for the
-   canaries.
+2. **Dynamic runtime interposition** replaces Python's `json.loads`,
+   `marshal.loads`, and `exec` functions. It changes the decrypted anti-debug
+   metadata, captures the decrypted code object, executes it, and inspects
+   runtime globals for the canaries.
 
 The dynamic attack does not need the encryption key in advance and does not
 modify the generated artifact files.
@@ -59,7 +59,7 @@ protection.
 
 ## Current recorded result
 
-The report generated on 2026-08-14 used CPython 3.12.10 on Windows 11. It ran
+The report generated on 2026-12-07 used CPython 3.12.10 on Windows 11. It ran
 three randomized trials for each combination of three fixtures and two profiles
 (18 protected artifacts total):
 
@@ -75,8 +75,8 @@ three randomized trials for each combination of three fixtures and two profiles
 
 For this attacker model, encryption prevented direct plaintext recovery from
 the shipped Python files but did not prevent recovery during execution. The
-anti-debug setting was bypassed by changing its decrypted metadata through the
-interposed `eval` call. The default and hardened profiles had the same outcome.
+anti-debug setting was bypassed by changing its decrypted JSON metadata through
+the interposed `json.loads` call. The default and hardened profiles had the same outcome.
 
 ## Experimental Rust-runtime result
 

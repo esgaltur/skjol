@@ -5,7 +5,7 @@ Configuration presets for Skjol.
 Provides pre-configured settings for common use cases.
 """
 
-from typing import Dict
+from typing import Callable, Dict
 from .builder import ObfuscatorConfig, ObfuscatorBuilder
 
 
@@ -178,7 +178,7 @@ class ConfigPresets:
 
 
 # Registry of all presets for easy lookup
-PRESET_REGISTRY: Dict[str, callable] = {
+PRESET_REGISTRY: Dict[str, Callable[[], ObfuscatorConfig]] = {
     "minimal": ConfigPresets.minimal,
     "standard": ConfigPresets.standard,
     "maximum": ConfigPresets.maximum,

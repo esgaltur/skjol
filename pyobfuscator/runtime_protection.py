@@ -23,6 +23,7 @@ Features:
 
 import base64
 import hashlib
+import json
 import marshal
 import os
 import random
@@ -37,6 +38,13 @@ from typing import Optional, Tuple, Dict, Any, List, Callable
 from ._version import __version__
 from .crypto import CryptoEngine, get_machine_id, WhiteBoxEngine
 from .constants import PRODUCT_NAME, RUNTIME_ENTRY_POINT, RUNTIME_MODULE_PREFIX, RuntimeConstants
+from .infrastructure.secure_files import (
+    atomic_write_text,
+    publish_directory,
+    staged_directory,
+    validate_directory_output,
+    validate_file_output,
+)
 
 class VM:
     # Advanced virtualization: randomized opcodes, stack-based, self-modifying, anti-analysis
@@ -148,7 +156,8 @@ class RuntimeProtector:
         enable_vm_detection: bool = False,
         enable_network_check: bool = False,
         license_server_url: Optional[str] = None,
-        use_whitebox: bool = False
+        use_whitebox: bool = False,
+        allow_offline_license: bool = False
     ):
         """
         Initialize the RuntimeProtector.
@@ -162,11 +171,12 @@ class RuntimeProtector:
             domain_lock: List of allowed domain names (for web apps)
             enable_vm_detection: Enable VM/sandbox detection (may have false positives)
             enable_network_check: Enable online license validation
-            license_server_url: URL for license validation server
+            license_server_url: HTTPS URL for license validation (HTTP is allowed only on loopback)
             use_whitebox: Use White-Box Cryptography (Lut-based) instead of standard AES
+            allow_offline_license: Explicitly allow execution when license validation is unavailable
         """
         self.license_info = license_info
-        self.encryption_key = encryption_key or self._generate_key()
+        self.encryption_key = self._generate_key() if encryption_key is None else encryption_key
         self.crypto = CryptoEngine(self.encryption_key)
         self.use_whitebox = use_whitebox
         self.wbc = WhiteBoxEngine(self.encryption_key) if use_whitebox else None
@@ -178,6 +188,17 @@ class RuntimeProtector:
         self.enable_vm_detection = enable_vm_detection
         self.enable_network_check = enable_network_check
         self.license_server_url = license_server_url
+        self.allow_offline_license = allow_offline_license
+        if enable_network_check:
+            if not license_server_url:
+                raise ValueError("Online license validation requires license_server_url")
+            import urllib.parse
+            parsed_url = urllib.parse.urlparse(license_server_url)
+            loopback = parsed_url.hostname in ('localhost', '127.0.0.1', '::1')
+            if parsed_url.scheme != 'https' and not (parsed_url.scheme == 'http' and loopback):
+                raise ValueError(
+                    "license_server_url must use https:// (http:// is allowed only on loopback)"
+                )
 
         # Generate unique polymorphic seeds for this runtime
         self._poly_seed = secrets.token_hex(8)
@@ -202,7 +223,7 @@ class RuntimeProtector:
         """Generate a unique runtime identifier."""
         return hashlib.sha256(self.encryption_key).hexdigest()[:6]
 
-    def _compile_source(self, source: str, filename: str = None) -> bytes:
+    def _compile_source(self, source: str, filename: Optional[str] = None) -> bytes:
         """Compile Python source to bytecode."""
         if filename is None:
             filename = self.DEFAULT_FILENAME
@@ -224,13 +245,13 @@ class RuntimeProtector:
 
         return bytes(scrambled), scramble_key
 
-    def _layered_encrypt(self, data: bytes) -> bytes:
+    def _layered_encrypt(self, data: bytes, associated_data: bytes) -> bytes:
         """
         Apply multiple layers of encryption for defense in depth.
         Layer 1: XOR or White-Box
         Layer 2: AES-256-GCM (main encryption)
         """
-        if self.use_whitebox:
+        if self.use_whitebox and self.wbc is not None:
             # Layer 1: White-Box Cryptography (LUT-based)
             protected = self.wbc.encrypt(data)
         else:
@@ -239,7 +260,7 @@ class RuntimeProtector:
             protected = bytes(d ^ xor_key[i % 32] for i, d in enumerate(data))
 
         # Layer 2: AES-GCM encryption
-        encrypted = self.crypto.encrypt(protected)
+        encrypted = self.crypto.encrypt(protected, associated_data)
 
         return encrypted
 
@@ -253,12 +274,16 @@ class RuntimeProtector:
 
         # Create metadata with scramble key
         metadata['_sk'] = base64.b64encode(scramble_key).decode('ascii')
-        meta_bytes = repr(metadata).encode('utf-8')
+        meta_bytes = json.dumps(
+            metadata, ensure_ascii=True, sort_keys=True, separators=(',', ':')
+        ).encode('utf-8')
+        if len(meta_bytes) > 65535:
+            raise ValueError("Protection metadata exceeds the 65,535-byte format limit")
         meta_len = struct.pack('<H', len(meta_bytes))
 
         # Apply layered encryption
         payload = meta_len + meta_bytes + compressed
-        encrypted = self._layered_encrypt(payload)
+        encrypted = self._layered_encrypt(payload, self.MAGIC + self.VERSION)
 
         # Add header
         data_len = struct.pack('<I', len(encrypted))
@@ -266,7 +291,7 @@ class RuntimeProtector:
 
         return self.MAGIC + self.VERSION + data_len + checksum + encrypted
 
-    def protect_source(self, source: str, filename: str = None) -> Tuple[str, str]:
+    def protect_source(self, source: str, filename: Optional[str] = None) -> Tuple[str, str]:
         """
         Protect Python source code.
 
@@ -291,6 +316,7 @@ class RuntimeProtector:
             'domains': self.domain_lock,
             'vm_detect': self.enable_vm_detection,
             'license_server': self.license_server_url if self.enable_network_check else None,
+            'license_offline': self.allow_offline_license,
         }
 
         # Create encrypted payload
@@ -312,10 +338,12 @@ class RuntimeProtector:
         timestamp = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
         # Sanitize filename for comment (remove path, keep basename)
         safe_filename = Path(filename).name if filename else self.DEFAULT_FILENAME
+        safe_filename = ' '.join(safe_filename.splitlines())
+        safe_license = ' '.join(str(self.license_info).splitlines())
 
         payload_str = "b'" + encoded_payload + "'"
 
-        return f'''# {PRODUCT_NAME} {__version__}, {self.runtime_id}, {self.license_info}, {timestamp}
+        return f'''# {PRODUCT_NAME} {__version__}, {self.runtime_id}, {safe_license}, {timestamp}
 # Source: {safe_filename}
 from {RUNTIME_MODULE_PREFIX}{self.runtime_id} import {RUNTIME_ENTRY_POINT}
 {RUNTIME_ENTRY_POINT}(__name__, __file__, {payload_str})
@@ -333,16 +361,17 @@ from {RUNTIME_MODULE_PREFIX}{self.runtime_id} import {RUNTIME_ENTRY_POINT}
 
         # Polymorphic variable names based on seed
         seed = int(self._poly_seed[:8], 16)
-        random.seed(seed)
+        polymorphic_random = random.Random(seed)
 
         # Generate random but consistent function/variable names
         def rand_name(length=6):
             chars = 'abcdefghijklmnopqrstuvwxyz'
-            return '_' + ''.join(random.choices(chars, k=length))
+            return '_' + ''.join(polymorphic_random.choices(chars, k=length))
 
         # Generate unique names for this runtime
         v = {
             'b64': rand_name(), 'hl': rand_name(), 'hm': rand_name(),
+            'jm': rand_name(), 'pm': rand_name(),
             'ml': rand_name(), 'os': rand_name(), 'pl': rand_name(),
             'st': rand_name(), 'sy': rand_name(), 'tm': rand_name(),
             'ui': rand_name(), 'zl': rand_name(), 'dt': rand_name(),
@@ -419,7 +448,7 @@ from {RUNTIME_MODULE_PREFIX}{self.runtime_id} import {RUNTIME_ENTRY_POINT}
 
         # Generate blinded constants (hide magic numbers)
         # This reversible mask is embedded in the output; cryptographic unpredictability is not required.
-        blind_key = random.randint(0x10000000, 0x7FFFFFFF)  # NOSONAR
+        blind_key = polymorphic_random.randint(0x10000000, 0x7FFFFFFF)  # NOSONAR
         blinded_16 = 16 ^ blind_key
 
         # Generate watermark (hidden identifier for tracking leaks)
@@ -435,16 +464,17 @@ from {RUNTIME_MODULE_PREFIX}{self.runtime_id} import {RUNTIME_ENTRY_POINT}
 
         # White-Box decoder logic
         wbc_decoder_code = ""
-        if self.use_whitebox:
+        if self.use_whitebox and self.wbc is not None:
             # Generate the LUT-based decoder and rename its function to the polymorphic name
             wbc_raw = self.wbc.wba.generate_python_decoder()
             wbc_decoder_code = wbc_raw.replace("_wbc_decrypt", v['wdec'])
 
-        return f'''# {PRODUCT_NAME} Runtime - {self.runtime_id}  # nosec: B608
+        return f'''# {PRODUCT_NAME} Runtime - {self.runtime_id}
 # {secrets.token_hex(16)}
 import base64 as {v['b64']}
 import hashlib as {v['hl']}
 import hmac as {v['hm']}
+import json as {v['jm']}
 import marshal as {v['ml']}
 import os as {v['os']}
 import platform as {v['pl']}
@@ -456,15 +486,9 @@ import zlib as {v['zl']}
 from datetime import datetime as {v['dt']}
 {junk_code}
 {wbc_decoder_code}
-try:
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM as {v['ag']}
-    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC as {v['pbb']}
-    from cryptography.hazmat.primitives import hashes as {v['hs']}
-    {v['hc']} = True
-except ImportError:
-    {v['hc']} = False
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM as {v['ag']}
 
-{v['magic']} = bytes([80,89,79,48,48,48,48,52])
+{v['magic']} = bytes([80,89,79,48,48,48,48,53])
 {v['key']} = {v['b64']}.b64decode('{key_encoded}')
 {v['xkey']} = {v['b64']}.b64decode('{xor_key_encoded}')
 {v['ss']}, {v['ns']}, {v['ks']}, {v['it']} = 16, 12, 32, 100000
@@ -520,24 +544,7 @@ def {v['ah']}():
 
 # Environment fingerprinting - detailed environment verification
 def {v['ef']}():
-    _score = 0
-    # Check Python implementation
-    if {v['pl']}.python_implementation() != 'CPython':
-        _score += 5
-    # Check for unusual sys.path entries
-    _sus_paths = ['frida', 'hook', 'inject', 'patch', 'crack']
-    for _p in {v['sy']}.path:
-        if any(_s in _p.lower() for _s in _sus_paths):
-            _score += 3
-    # Check for too many modules loaded (might indicate analysis)
-    if len({v['sy']}.modules) > 500:
-        _score += 2
-    # Check if running in unusual directory
-    _cwd = {v['os']}.getcwd().lower()
-    _bad_dirs = ['temp', 'sandbox', 'analysis', 'malware', 'virus', 'sample']
-    if any(_d in _cwd for _d in _bad_dirs):
-        _score += 4
-    return _score < 5  # Allow some false positives
+    return {v['pl']}.python_implementation() == 'CPython'
 
 # Fake error path - decoy that triggers on analysis
 def {v['fe']}():
@@ -658,7 +665,12 @@ def {v['cs2']}(_d, _k):
     return bytes(a ^ b for a, b in zip(_d, _k * (len(_d) // len(_k) + 1)))
 
 def {v['cs3']}(_d):
-    return {v['zl']}.decompress(_d)
+    _max = 64 * 1024 * 1024
+    _z = {v['zl']}.decompressobj()
+    _out = _z.decompress(_d, _max + 1)
+    if len(_out) > _max or _z.unconsumed_tail or not _z.eof or _z.unused_data:
+        raise RuntimeError({v['us']}({v['err']}['c']))
+    return _out
 
 # Resource exhaustion on tampering detection
 def {v['rat']}():
@@ -1026,60 +1038,66 @@ def {v['gm']}():
     return {v['hl']}.sha256('|'.join(_i).encode()).hexdigest()[:32]
 
 def {v['ce']}(_e):
-    if not _e: return False
+    if _e is None: return False
     try:
         _exp = {v['dt']}.fromisoformat(_e)
-        _now = {v['dt']}.now()
-        if _now.year < 2024: return True
+        _now = {v['dt']}.now(_exp.tzinfo) if _exp.tzinfo else {v['dt']}.now()
         return _now > _exp
-    except: return False
+    except (ValueError, TypeError, OverflowError):
+        return True
 
 def {v['cd']}(_ds):
     if not _ds: return True
     try:
         import socket as _sk
-        _hn = _sk.gethostname().lower()
-        _fq = _sk.getfqdn().lower()
-        return any(_d.lower() in _hn or _d.lower() in _fq for _d in _ds)
-    except: return True
-
-def {v['pb']}(_pw, _sl, _it, _dl):
-    _dk, _bn = b'', 1
-    while len(_dk) < _dl:
-        _u = {v['hm']}.new(_pw, _sl + {v['st']}.pack('>I', _bn), {v['hl']}.sha256).digest()
-        _r = _u
-        for _ in range(_it - 1):
-            _u = {v['hm']}.new(_pw, _u, {v['hl']}.sha256).digest()
-            _r = bytes(x ^ y for x, y in zip(_r, _u))
-        _dk += _r
-        _bn += 1
-    return _dk[:_dl]
+        _hosts = (_sk.gethostname().lower().rstrip('.'), _sk.getfqdn().lower().rstrip('.'))
+        return any(
+            _h == _d.lower().rstrip('.') or _h.endswith('.' + _d.lower().rstrip('.'))
+            for _h in _hosts for _d in _ds if _d
+        )
+    except (OSError, AttributeError, TypeError):
+        return False
 
 def {v['dk']}(_k, _sl):
-    if {v['hc']}:
-        return {v['pbb']}(algorithm={v['hs']}.SHA256(), length={v['ks']}, salt=_sl, iterations={v['it']}).derive(_k)
-    return {v['pb']}(_k, _sl, {v['it']}, {v['ks']})
+    return {v['hl']}.pbkdf2_hmac('sha256', _k, _sl, {v['it']}, dklen={v['ks']})
 
-def {v['kst']}(_k, _n, _l):
-    _s, _c = bytearray(), 0
-    while len(_s) < _l:
-        _s.extend({v['hl']}.sha256(_k + _n + {v['st']}.pack('<Q', _c)).digest())
-        _c += 1
-    return bytes(_s[:_l])
-
-def {v['dcp']}(_d, _mk):
+def {v['dcp']}(_d, _mk, _aad):
+    if len(_d) < {v['ss']} + {v['ns']} + 16:
+        raise RuntimeError({v['us']}({v['err']}['f']))
     _sl = _d[:{v['ss']}]
     _nc = _d[{v['ss']}:{v['ss']} + {v['ns']}]
     _ct = _d[{v['ss']} + {v['ns']}:]
     _k = {v['dk']}(_mk, _sl)
-    if {v['hc']}:
-        return {v['ag']}(_k).decrypt(_nc, _ct, None)
-    _c, _tg = _ct[:-16], _ct[-16:]
-    _ak = {v['hl']}.sha256(_k + b'auth').digest()
-    _et = {v['hm']}.new(_ak, _nc + _c, {v['hl']}.sha256).digest()[:16]
-    if not {v['hm']}.compare_digest(_tg, _et):
-        raise RuntimeError({v['us']}({v['err']}['a']))
-    return bytes(c ^ k for c, k in zip(_c, {v['kst']}(_k, _nc, len(_c))))
+    return {v['ag']}(_k).decrypt(_nc, _ct, _aad)
+
+def {v['pm']}(_data):
+    try:
+        _value = {v['jm']}.loads(_data.decode('utf-8'))
+    except (ValueError, TypeError, SyntaxError, UnicodeDecodeError):
+        raise RuntimeError({v['us']}({v['err']}['f'])) from None
+    if type(_value) is not dict:
+        raise RuntimeError({v['us']}({v['err']}['f']))
+    _allowed = {{'created', 'license', 'python_version', 'checksum', 'expiration',
+                 'machines', 'anti_debug', 'domains', 'vm_detect', 'license_server',
+                 'license_offline', '_sk'}}
+    if any(type(_k) is not str or _k not in _allowed for _k in _value):
+        raise RuntimeError({v['us']}({v['err']}['f']))
+    for _field in ('created', 'license', 'python_version', 'checksum'):
+        if type(_value.get(_field)) is not str or len(_value[_field]) > 4096:
+            raise RuntimeError({v['us']}({v['err']}['f']))
+    for _field in ('machines', 'domains'):
+        _items = _value.get(_field, [])
+        if type(_items) is not list or len(_items) > 128 or any(type(_i) is not str or len(_i) > 256 for _i in _items):
+            raise RuntimeError({v['us']}({v['err']}['f']))
+    for _field in ('anti_debug', 'vm_detect', 'license_offline'):
+        if type(_value.get(_field, False)) is not bool:
+            raise RuntimeError({v['us']}({v['err']}['f']))
+    for _field in ('expiration', 'license_server'):
+        if _value.get(_field) is not None and type(_value.get(_field)) is not str:
+            raise RuntimeError({v['us']}({v['err']}['f']))
+    if type(_value.get('_sk', '')) is not str or len(_value.get('_sk', '')) > 128:
+        raise RuntimeError({v['us']}({v['err']}['f']))
+    return _value
 
 def {v['ld']}(_d, _xk):
     return bytes(d ^ _xk[i % 32] for i, d in enumerate(_d))
@@ -1096,19 +1114,36 @@ def {v['gk']}():
     return _rl
 
 # Network license validation (optional)
-def {v['nl']}(_url, _mid, _lid):
-    if not _url: return True
+def {v['nl']}(_url, _mid, _lid, _allow_offline):
+    import urllib.error as _ue
+    import urllib.parse as _up
+    import urllib.request as _ur
     try:
-        import urllib.request as _ur
-        import json as _js
-        _data = _js.dumps({{'machine_id': _mid, 'license_id': _lid, 'watermark': {v['wm']}}}).encode()
+        _parts = _up.urlparse(_url)
+        _loopback = _parts.hostname in ('localhost', '127.0.0.1', '::1')
+        if _parts.scheme != 'https' and not (_parts.scheme == 'http' and _loopback):
+            return False
+        _data = {v['jm']}.dumps({{'machine_id': _mid, 'license_id': _lid, 'watermark': {v['wm']}}}).encode()
         _req = _ur.Request(_url, data=_data, headers={{'Content-Type': 'application/json'}})
-        _req.timeout = 5
-        with _ur.urlopen(_req) as _resp:
-            _result = _js.loads(_resp.read().decode())
-            return _result.get('valid', False)
-    except:
-        return True  # Allow offline usage if server unreachable
+        with _ur.urlopen(_req, timeout=5) as _resp:
+            _final = _up.urlparse(_resp.geturl())
+            if _final.scheme != 'https' and not (_final.scheme == 'http' and _final.hostname in ('localhost', '127.0.0.1', '::1')):
+                return False
+            if _resp.status != 200 or int(_resp.headers.get('Content-Length', '0')) > 16384:
+                return False
+            _body = _resp.read(16385)
+            if len(_body) > 16384:
+                return False
+            _result = {v['jm']}.loads(_body.decode('utf-8'))
+            return type(_result) is dict and _result.get('valid') is True
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except _ue.HTTPError:
+        return False
+    except (_ue.URLError, TimeoutError, OSError):
+        return _allow_offline is True
+    except Exception:
+        return False
 
 def {RUNTIME_ENTRY_POINT}(_nm, _fl, _pl):
     # Initialize state machine
@@ -1144,7 +1179,9 @@ def {RUNTIME_ENTRY_POINT}(_nm, _fl, _pl):
     
     {v['sm']}.next(3)  # State: security checks passed
     
-    _dr = {v['b64']}.b64decode(_pl)
+    _dr = {v['b64']}.b64decode(_pl, validate=True)
+    if len(_dr) < 74 or len(_dr) > 30 + 64 * 1024 * 1024:
+        raise RuntimeError({v['us']}({v['err']}['f']))
     _kc = {v['gk']}()
     
     # Checksum chain - verify payload integrity incrementally
@@ -1163,24 +1200,26 @@ def {RUNTIME_ENTRY_POINT}(_nm, _fl, _pl):
         
         # Use code splitting for header verification
         _magic = {v['cs1']}(_dr, 0, 8)
-        if _magic not in (b'PYO00002', b'PYO00003', {v['magic']}):
+        if _magic != {v['magic']} or _dr[8:10] != bytes([0, 5]):
             raise RuntimeError({v['us']}({v['err']}['f']))
         
-        # Update checksum chain
+        # Advance checksum chain
         _cc_hash = {v['cc']}['verify'](_cc_hash, _magic.hex())
         
         _dl = {v['st']}.unpack('<I', {v['cs1']}(_dr, 10, 14))[0]
+        if _dl < 44 or _dl > 64 * 1024 * 1024 or len(_dr) != 30 + _dl:
+            raise RuntimeError({v['us']}({v['err']}['f']))
         _ch = {v['cs1']}(_dr, 14, 30)
         _en = {v['cs1']}(_dr, 30, 30+_dl)
         
-        if {v['hl']}.sha256(_en).digest()[:16] != _ch:
+        if not {v['hm']}.compare_digest({v['hl']}.sha256(_en).digest()[:16], _ch):
             {v['rat']}()  # Slow down on tampering
             raise RuntimeError({v['us']}({v['err']}['c']))
         
         {v['sm']}.next(5)  # State: decryption
         
         # Use control flow dispatch for decryption
-        _dec = {v['cf']}[0]({v['dcp']}, _en, bytes(_kc))
+        _dec = {v['cf']}[0]({v['dcp']}, _en, bytes(_kc), _dr[:10])
         
         # Second layer: XOR or White-Box
         if '{v['wdec']}' in globals():
@@ -1188,12 +1227,19 @@ def {RUNTIME_ENTRY_POINT}(_nm, _fl, _pl):
         else:
             _dec = {v['cf']}[0]({v['ld']}, _dec, {v['xkey']})
         
-        # Update checksum chain
+        # Advance checksum chain
         _cc_hash = {v['cc']}['verify'](_cc_hash, {v['hl']}.sha256(_dec[:32]).hexdigest()[:8])
         
+        if len(_dec) < 2:
+            raise RuntimeError({v['us']}({v['err']}['f']))
         _mln = {v['st']}.unpack('<H', {v['cs1']}(_dec, 0, 2))[0]
+        if _mln == 0 or _mln >= len(_dec) - 2:
+            raise RuntimeError({v['us']}({v['err']}['f']))
         _mb = {v['cs1']}(_dec, 2, 2+_mln)
-        _mt = eval(_mb.decode('utf-8'))
+        _mt = {v['pm']}(_mb)
+        _sv = {v['sy']}.version_info
+        if _mt['python_version'] != f"{{_sv.major}}.{{_sv.minor}}":
+            raise RuntimeError({v['us']}({v['err']}['f']))
         _cp = _dec[2+_mln:]
         
         {v['sm']}.next(6)  # State: verification
@@ -1219,22 +1265,22 @@ def {RUNTIME_ENTRY_POINT}(_nm, _fl, _pl):
         
         # Optional network license check
         _nl_url = _mt.get('license_server')
-        if _nl_url and not {v['nl']}(_nl_url, {v['gm']}(), _mt.get('license')):
+        if _nl_url and not {v['nl']}(_nl_url, {v['gm']}(), _mt.get('license'), _mt.get('license_offline', False)):
             raise RuntimeError({v['us']}({v['err']}['e']))
         
         {v['sm']}.next(7)  # State: execution
         
         # Use code splitting for decompression
         _bc = {v['cs3']}(_cp)
-        _sk = {v['b64']}.b64decode(_mt.get('_sk', ''))
+        try:
+            _sk = {v['b64']}.b64decode(_mt.get('_sk', ''), validate=True)
+        except (ValueError, TypeError):
+            raise RuntimeError({v['us']}({v['err']}['f'])) from None
+        if len(_sk) != 32:
+            raise RuntimeError({v['us']}({v['err']}['f']))
         if _sk:
-            # Use VM-based descrambling for maximum protection
-            # Falls back to simple XOR if VM execution fails
-            try:
-                _bc = {v['vm']}.transform(_bc, _sk)
-            except:
-                # Fallback to simple XOR (compatible with older protected files)
-                _bc = {v['cs2']}(_bc, _sk)
+            # Use VM-based descrambling for bytecode recovery
+            _bc = {v['vm']}.transform(_bc, _sk)
         
         # Final checksum chain verification
         _cc_hash = {v['cc']}['verify'](_cc_hash, {v['hl']}.sha256(_bc[:64] if len(_bc) > 64 else _bc).hexdigest()[:8])
@@ -1298,16 +1344,15 @@ def {RUNTIME_ENTRY_POINT}(_nm, _fl, _pl):
 
         # Write protected file
         protected_path = output_dir / input_path.name
-        with open(protected_path, 'w', encoding='utf-8') as f:
-            f.write(protected)
+        validate_file_output(input_path, protected_path)
+        atomic_write_text(protected_path, protected)
 
         result = {'protected': protected_path}
 
         # Write runtime module
         if create_runtime:
             runtime_path = output_dir / f'{RUNTIME_MODULE_PREFIX}{self.runtime_id}.py'
-            with open(runtime_path, 'w', encoding='utf-8') as f:
-                f.write(runtime)
+            atomic_write_text(runtime_path, runtime)
             result['runtime'] = runtime_path
 
         return result
@@ -1348,40 +1393,45 @@ def {RUNTIME_ENTRY_POINT}(_nm, _fl, _pl):
         exclude_patterns: Optional[list] = None,
         source_transform: Optional[Callable[[str], str]] = None,
     ) -> Dict[str, Any]:
-        """Protect all Python files in a directory."""
+        """Protect all Python files and publish only a completely successful build."""
         input_dir = Path(input_dir)
         output_dir = Path(output_dir)
+        validate_directory_output(input_dir, output_dir)
         exclude_patterns = exclude_patterns or ['__pycache__', '*.pyc', 'test_*']
 
         results: Dict[str, Any] = {'files': {}, 'runtime': None}
         pattern = '**/*.py' if recursive else '*.py'
         runtime_directories = set()
 
-        for py_file in input_dir.glob(pattern):
-            relative = py_file.relative_to(input_dir)
+        with staged_directory(output_dir) as staging:
+            for py_file in input_dir.glob(pattern):
+                relative = py_file.relative_to(input_dir)
+                if self._should_skip_file(relative, py_file.name, exclude_patterns):
+                    continue
+                try:
+                    out_subdir = staging / relative.parent
+                    create_runtime = out_subdir not in runtime_directories
+                    file_result = self.protect_file(
+                        py_file,
+                        out_subdir,
+                        create_runtime=create_runtime,
+                        source_transform=source_transform,
+                    )
+                    results['files'][str(relative)] = 'success'
+                    if create_runtime:
+                        runtime_directories.add(out_subdir)
+                        if results['runtime'] is None:
+                            self._copy_runtime_to_output(file_result, staging, results)
+                except Exception as e:
+                    results['files'][str(relative)] = f'error: {e}'
 
-            if self._should_skip_file(relative, py_file.name, exclude_patterns):
-                continue
+            if any(result != 'success' for result in results['files'].values()):
+                results['runtime'] = None
+                return results
+            publish_directory(staging, output_dir)
 
-            try:
-                out_subdir = output_dir / relative.parent
-                create_runtime = out_subdir not in runtime_directories
-                file_result = self.protect_file(
-                    py_file,
-                    out_subdir,
-                    create_runtime=create_runtime,
-                    source_transform=source_transform,
-                )
-                results['files'][str(relative)] = 'success'
-
-                if create_runtime:
-                    runtime_directories.add(out_subdir)
-                    if results['runtime'] is None:
-                        self._copy_runtime_to_output(file_result, output_dir, results)
-
-            except Exception as e:
-                results['files'][str(relative)] = f'error: {e}'
-
+        if results['runtime'] is not None:
+            results['runtime'] = output_dir / f'{RUNTIME_MODULE_PREFIX}{self.runtime_id}.py'
         return results
 
 

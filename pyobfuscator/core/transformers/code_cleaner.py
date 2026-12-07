@@ -8,9 +8,14 @@ Provides techniques for removing metadata and compressing source code.
 import ast
 import zlib
 import base64
-from typing import Optional
+from typing import TYPE_CHECKING, Optional, TypeVar
 from .base import BaseTransformer
 from ..registry import TransformerRegistry
+
+if TYPE_CHECKING:
+    from ..pipeline import TransformationContext
+
+_NodeT = TypeVar('_NodeT', bound=ast.AST)
 
 
 @TransformerRegistry.register("docstring_remover")
@@ -35,7 +40,7 @@ class DocstringRemover(BaseTransformer):
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AsyncFunctionDef:
         return self._handle_doc(node)
 
-    def _handle_doc(self, node: ast.AST) -> ast.AST:
+    def _handle_doc(self, node: _NodeT) -> _NodeT:
         """Shared logic for removing docstrings from various node types."""
         self._remove_doc(node)
         self.generic_visit(node)

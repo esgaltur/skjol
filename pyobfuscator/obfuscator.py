@@ -23,6 +23,7 @@ from .core.transformers.integrity import IntegrityTransformer
 
 # Infrastructure
 from .infrastructure.file_processor import FileProcessor
+from .infrastructure.secure_files import validate_directory_output, validate_file_output
 from .runtime_protection import RuntimeProtector
 from .pyd_protection import PydRuntimeProtector
 from .constants import DEFAULT_EXCLUDE_PATTERNS, ReservedNames, FrameworkPresets
@@ -50,7 +51,7 @@ class Obfuscator:
         Initialize the obfuscator with a configuration dictionary.
         """
         # Set default configuration
-        self.config = {
+        self.config: Dict[str, Any] = {
             'encrypt_code': True,
             'use_pyd_compilation': False,
             'anti_debug': True,
@@ -106,7 +107,7 @@ class Obfuscator:
             'license_info', 'encryption_key', 'expiration_date',
             'allowed_machines', 'anti_debug', 'domain_lock',
             'enable_vm_detection', 'enable_network_check', 'license_server_url',
-            'use_whitebox',
+            'allow_offline_license', 'use_whitebox',
         }
         protector_kwargs = {
             k: v for k, v in self.config.items()
@@ -116,7 +117,26 @@ class Obfuscator:
         if self.config.get('runtime_backend') == 'rust':
             return None
         if self.config.get('use_pyd_compilation'):
-            return PydRuntimeProtector(**protector_kwargs)
+            unsupported = []
+            if self.config.get('enable_network_check') or self.config.get('license_server_url'):
+                unsupported.append('network license validation')
+            if self.config.get('enable_vm_detection'):
+                unsupported.append('VM detection')
+            if self.config.get('use_whitebox'):
+                unsupported.append('white-box cryptography')
+            if unsupported:
+                raise ValueError(
+                    'PYD runtime does not support: ' + ', '.join(unsupported)
+                )
+            pyd_keys = {
+                'license_info', 'encryption_key', 'expiration_date',
+                'allowed_machines', 'anti_debug', 'domain_lock',
+            }
+            pyd_kwargs = {
+                k: v for k, v in protector_kwargs.items()
+                if k in pyd_keys
+            }
+            return PydRuntimeProtector(**pyd_kwargs)
         if self.config.get('encrypt_code'):
             return RuntimeProtector(**protector_kwargs)
         return None
@@ -228,6 +248,7 @@ class Obfuscator:
         obfuscated = self.obfuscate_source(source)
         
         if output_path:
+            validate_file_output(input_path, output_path)
             self.file_processor.write_file(output_path, obfuscated)
             
         return obfuscated
@@ -255,6 +276,7 @@ class Obfuscator:
         """
         input_dir = Path(input_dir)
         output_dir = Path(output_dir)
+        validate_directory_output(input_dir, output_dir)
         exclude_patterns = (exclude_patterns or []) + DEFAULT_EXCLUDE_PATTERNS
 
         py_files = self.file_processor.collect_python_files(input_dir, recursive, exclude_patterns)

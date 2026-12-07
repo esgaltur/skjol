@@ -7,7 +7,10 @@ Provides techniques for obscuring numeric literals and builtin function calls.
 
 import ast
 import random
-from typing import Set, Optional
+from typing import TYPE_CHECKING, Set, Optional
+
+if TYPE_CHECKING:
+    from ..pipeline import TransformationContext
 
 from .base import BaseTransformer
 from ..registry import TransformerRegistry

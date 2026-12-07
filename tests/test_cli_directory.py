@@ -126,5 +126,6 @@ def test_pyd_directory_uses_native_runtime_backend(tmp_path: Path) -> None:
         output_path,
         recursive=True,
         exclude_patterns=None,
+        source_transform=obfuscator.obfuscate_source,
     )
     obfuscator.protect_directory.assert_not_called()

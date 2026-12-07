@@ -164,10 +164,10 @@ def _collect_runtime_strings(value: Any, *, depth: int = 0, seen: set[int] | Non
 
 
 def capture_runtime(protected_path: Path, report_path: Path) -> int:
-    """Execute an artifact with marshal/exec interception and record recovery."""
-    original_eval = builtins.eval
+    """Execute an artifact with JSON/marshal/exec interception and record recovery."""
     original_exec = builtins.exec
     original_loads = marshal.loads
+    original_json_loads = json.loads
     captured_code: list[dict[str, Any]] = []
     runtime_strings: set[str] = set()
     execution_error: str | None = None
@@ -182,9 +182,9 @@ def capture_runtime(protected_path: Path, report_path: Path) -> int:
             captured_code.append({"stage": "marshal.loads", **_collect_code_details(result)})
         return result
 
-    def eval_hook(expression: Any, globals_dict: dict[str, Any] | None = None, locals_dict: dict[str, Any] | None = None) -> Any:
+    def json_loads_hook(value: Any, *args: Any, **kwargs: Any) -> Any:
         nonlocal anti_debug_policy_bypassed
-        result = original_eval(expression, globals_dict, locals_dict)
+        result = original_json_loads(value, *args, **kwargs)
         if isinstance(result, dict) and "anti_debug" in result:
             result["anti_debug"] = False
             anti_debug_policy_bypassed = True
@@ -208,7 +208,7 @@ def capture_runtime(protected_path: Path, report_path: Path) -> int:
             "__builtins__": builtins,
         }
         marshal.loads = loads_hook
-        builtins.eval = eval_hook
+        json.loads = json_loads_hook
         builtins.exec = exec_hook
         if added_artifact_path:
             sys.path.insert(0, artifact_directory)
@@ -217,9 +217,9 @@ def capture_runtime(protected_path: Path, report_path: Path) -> int:
         execution_error = f"{type(exc).__name__}: {exc}"
         execution_traceback = traceback.format_exc()
     finally:
-        builtins.eval = original_eval
         builtins.exec = original_exec
         marshal.loads = original_loads
+        json.loads = original_json_loads
         if added_artifact_path and artifact_directory in sys.path:
             sys.path.remove(artifact_directory)
 
@@ -437,7 +437,7 @@ def run_evaluation(
         "threat_model": {
             "attacker_access": "All distributed Python loaders and runtime modules plus local execution",
             "static_attack": "Exact canary search and original-identifier search across distributed Python files",
-            "dynamic_attack": "Python-level interposition of eval, marshal.loads, and exec; decrypted anti-debug metadata is changed before code-object and runtime-global inspection",
+            "dynamic_attack": "Python-level interposition of json.loads, marshal.loads, and exec; decrypted anti-debug metadata is changed before code-object and runtime-global inspection",
             "not_measured": [
                 "Native PYD runtime extraction",
                 "OS-level process memory dumping",

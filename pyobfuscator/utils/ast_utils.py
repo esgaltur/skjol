@@ -178,7 +178,7 @@ def remove_docstring(node: ast.AST) -> None:
     Args:
         node: AST node to modify
     """
-    if has_docstring(node):
+    if has_docstring(node) and isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
         node.body = node.body[1:] or [ast.Pass()]
 
 

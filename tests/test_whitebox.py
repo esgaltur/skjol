@@ -15,11 +15,7 @@ class TestWhiteBox(unittest.TestCase):
         namespace = {}
         exec(decoder_code, namespace)
         
-        decrypted_padded = namespace['_wbc_decrypt'](encrypted)
-        
-        # Remove PKCS#7-like padding
-        pad_len = decrypted_padded[-1]
-        decrypted = decrypted_padded[:-pad_len]
+        decrypted = namespace['_wbc_decrypt'](encrypted)
         
         self.assertEqual(secret, decrypted)
         self.assertNotEqual(secret, encrypted)

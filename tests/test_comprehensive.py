@@ -1236,8 +1236,9 @@ class TestPydRuntimeProtector:
         assert "debug_env_vars" in tv
         assert "debug_modules" in tv
         assert "err_invalid" in tv
-        assert "magic_v2" in tv
-        assert "magic_v3" in tv
+        assert "magic" in tv
+        assert "magic_v2" not in tv
+        assert "magic_v3" not in tv
 
     def test_create_fallback_runtime(self):
         """Test fallback Python runtime creation."""

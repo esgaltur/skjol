@@ -55,12 +55,17 @@ class WhiteBoxAES:
         table_data = repr(self.tables)
         return f"""
 def _wbc_decrypt(data, tables={table_data}):
+    if not data or len(data) % 16 != 0:
+        raise ValueError("Invalid white-box block length")
     out = bytearray()
     for i in range(0, len(data), 16):
         chunk = data[i:i+16]
         for j in range(len(chunk)):
             out.append(tables[j % 16][chunk[j]])
-    return bytes(out)
+    pad_len = out[-1]
+    if pad_len < 1 or pad_len > 16 or any(b != pad_len for b in out[-pad_len:]):
+        raise ValueError("Invalid white-box padding")
+    return bytes(out[:-pad_len])
 """
 
 class WhiteBoxEngine:

@@ -10,7 +10,12 @@ import ast
 import random
 import string
 import hashlib
-from typing import Dict, Set, Optional, List, Tuple, Union
+from typing import TYPE_CHECKING, Dict, Set, Optional, List, Tuple, TypeVar, Union
+
+if TYPE_CHECKING:
+    from ..pipeline import TransformationContext
+
+_FuncT = TypeVar('_FuncT', ast.FunctionDef, ast.AsyncFunctionDef)
 
 from ..registry import TransformerRegistry
 from .base import BaseTransformer
@@ -251,7 +256,7 @@ class NameObfuscatorInternal(ast.NodeTransformer):
         if args.kwarg:
             args.kwarg.arg = self._rename(args.kwarg.arg)
 
-    def _handle_func(self, node: Union[ast.FunctionDef, ast.AsyncFunctionDef]) -> Union[ast.FunctionDef, ast.AsyncFunctionDef]:
+    def _handle_func(self, node: _FuncT) -> _FuncT:
         """Shared logic for function name and argument renaming."""
         if self._in_class and self.rename_methods:
             self.name_gen.register_method(node.name)

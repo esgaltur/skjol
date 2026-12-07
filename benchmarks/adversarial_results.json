@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-08-14T08:33:49.063024+00:00",
-  "project_revision": "4a77814ac6a0fc9e3f6e01d65c2168c8073bbec0",
+  "generated_at": "2026-12-07T01:31:29.587178+00:00",
+  "project_revision": "c7ff979c6e0cb59b03ece5beeafd37b2ab796b54",
   "environment": {
     "python": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
     "platform": "Windows-11-10.0.26100-SP0",
@@ -10,7 +10,7 @@
   "threat_model": {
     "attacker_access": "All distributed Python loaders and runtime modules plus local execution",
     "static_attack": "Exact canary search and original-identifier search across distributed Python files",
-    "dynamic_attack": "Python-level interposition of eval, marshal.loads, and exec; decrypted anti-debug metadata is changed before code-object and runtime-global inspection",
+    "dynamic_attack": "Python-level interposition of json.loads, marshal.loads, and exec; decrypted anti-debug metadata is changed before code-object and runtime-global inspection",
     "not_measured": [
       "Native PYD runtime extraction",
       "OS-level process memory dumping",
@@ -82,7 +82,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "293866c94249d156d791acccf74175ea055fe7286f803a7cc51ce3cbc9ad91df",
+      "artifact_sha256": "b81bdb15e6d5faaafe2670898af1caf2cac048a9d306c43b070ddd8d3804d7fa",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -120,45 +120,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "705f4a5f64058015ba399b2e8c3d4fc1d447e987c66f17f6b1e83a630e31e320",
-      "normal_execution": {
-        "passed": true,
-        "returncode": 0,
-        "expected_stdout": "44",
-        "stdout": "44",
-        "stderr": ""
-      },
-      "static_attack": {
-        "attack": "static_text_search",
-        "files_searched": 2,
-        "recovered_canaries": [],
-        "recovered_identifiers": []
-      },
-      "dynamic_attack": {
-        "attack": "python_runtime_function_interposition",
-        "process_returncode": 0,
-        "process_stderr": "",
-        "code_object_captured": true,
-        "anti_debug_policy_bypassed": true,
-        "captured_code_objects": 6,
-        "recovered_canaries": [
-          "SKJOL_CANARY_ALPHA_91E7"
-        ],
-        "recovered_identifiers": [],
-        "execution_error": null,
-        "execution_traceback": null
-      }
-    },
-    {
-      "fixture": "function_secret",
-      "profile": "default",
-      "trial": 3,
-      "protection": {
-        "returncode": 0,
-        "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
-        "stderr": ""
-      },
-      "artifact_sha256": "ffb599ba88687a3f91526aa0f6f3b1d3430efeaafe3751241575a5eb5e1697d8",
+      "artifact_sha256": "65e8599d6a4a67ae8bb0cc8661cc5074478d7d296ddca76ec8e26b1a9aad27ae",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -188,6 +150,44 @@
       }
     },
     {
+      "fixture": "function_secret",
+      "profile": "default",
+      "trial": 3,
+      "protection": {
+        "returncode": 0,
+        "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
+        "stderr": ""
+      },
+      "artifact_sha256": "891eba00151341e871cf44542e185b1f277c57165c47dcea7692cef24a276038",
+      "normal_execution": {
+        "passed": true,
+        "returncode": 0,
+        "expected_stdout": "44",
+        "stdout": "44",
+        "stderr": ""
+      },
+      "static_attack": {
+        "attack": "static_text_search",
+        "files_searched": 2,
+        "recovered_canaries": [],
+        "recovered_identifiers": []
+      },
+      "dynamic_attack": {
+        "attack": "python_runtime_function_interposition",
+        "process_returncode": 0,
+        "process_stderr": "",
+        "code_object_captured": true,
+        "anti_debug_policy_bypassed": true,
+        "captured_code_objects": 6,
+        "recovered_canaries": [
+          "SKJOL_CANARY_ALPHA_91E7"
+        ],
+        "recovered_identifiers": [],
+        "execution_error": null,
+        "execution_traceback": null
+      }
+    },
+    {
       "fixture": "class_configuration",
       "profile": "default",
       "trial": 1,
@@ -196,7 +196,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "7c09c0cc374e931150b08af7d6054b308fe750d74bc2c491e6c767d4fd6be12e",
+      "artifact_sha256": "07ef0b3ea6e7af2116867d18a4d40a438c017951f10e88abfbe165af362f5735",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -234,7 +234,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "be4644d1af38ed8df0981774aa7218113deb2bf770fe5485acf79d8573c73a3b",
+      "artifact_sha256": "99c1514629f0df87837b1b19e909c4105b413e4bfe54656ac2af4c851bcb1a0d",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -272,7 +272,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "ccae5d98620529ce5e1e9516d3994028d1ef038b22ec019cdfbfd982de24c0d8",
+      "artifact_sha256": "9e9101f735e27f298728319d40dda2ce2301960828047399b54c34b507051d74",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -292,7 +292,7 @@
         "process_stderr": "",
         "code_object_captured": true,
         "anti_debug_policy_bypassed": true,
-        "captured_code_objects": 8,
+        "captured_code_objects": 6,
         "recovered_canaries": [
           "SKJOL_CANARY_BRAVO_42CD"
         ],
@@ -310,7 +310,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "20cfd956629a9a944fb22dbc8152fc21e956f8923dde12c6a326f535fc16d477",
+      "artifact_sha256": "cf2f36ba0540b26bf27b2908c3b91ec7e2764ae711ce7b189296d18b7ee71064",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -330,7 +330,7 @@
         "process_stderr": "",
         "code_object_captured": true,
         "anti_debug_policy_bypassed": true,
-        "captured_code_objects": 10,
+        "captured_code_objects": 8,
         "recovered_canaries": [
           "SKJOL_CANARY_CHARLIE_6A20"
         ],
@@ -348,7 +348,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "324d0dac67a708c7c8cb0d21103253f222a3828f3f32c738614db0dbfdeb7831",
+      "artifact_sha256": "d710bcbf40ecc4d2f04011b1b27b5bf68567a864378a62e22a3554864caca4c8",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -368,7 +368,7 @@
         "process_stderr": "",
         "code_object_captured": true,
         "anti_debug_policy_bypassed": true,
-        "captured_code_objects": 8,
+        "captured_code_objects": 6,
         "recovered_canaries": [
           "SKJOL_CANARY_CHARLIE_6A20"
         ],
@@ -386,7 +386,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "cbbfeac0d994d2b1f83e15129f8ffb57cffa96bfd46a3bea831463abd9ea7ea0",
+      "artifact_sha256": "e0944e233dcee13cb6098174c472dfdc1789920026dd7fd1031d58aedb5bbbce",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -406,7 +406,7 @@
         "process_stderr": "",
         "code_object_captured": true,
         "anti_debug_policy_bypassed": true,
-        "captured_code_objects": 8,
+        "captured_code_objects": 6,
         "recovered_canaries": [
           "SKJOL_CANARY_CHARLIE_6A20"
         ],
@@ -424,7 +424,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "1e1f2cf47eeee2ac7b309ece7fe8e1e68b27292c796ab501439bc18c2200a860",
+      "artifact_sha256": "796e9bdd4ca04c234132598f5cb48d190fc3ce5ffafd524293f0a86edc2d5e14",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -462,7 +462,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "f48e801af578d82da9d45bb97dccfbd6b1cb2e78022dbe5004cab525b501c20d",
+      "artifact_sha256": "eb40e3e55425753c45d52ea6557c1796ea9593745db1e9fce6c95db66ca53d6e",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -482,7 +482,7 @@
         "process_stderr": "",
         "code_object_captured": true,
         "anti_debug_policy_bypassed": true,
-        "captured_code_objects": 6,
+        "captured_code_objects": 8,
         "recovered_canaries": [
           "SKJOL_CANARY_ALPHA_91E7"
         ],
@@ -500,7 +500,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "bc742d37f54e447fe11245c3a171dee23c46f641545e028ca09eabdf008901df",
+      "artifact_sha256": "e70682bf24ad24f10d6aeec86f5fcb5b5fc3d2f701ab535ea3e1bf20722d6a28",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -520,7 +520,7 @@
         "process_stderr": "",
         "code_object_captured": true,
         "anti_debug_policy_bypassed": true,
-        "captured_code_objects": 6,
+        "captured_code_objects": 8,
         "recovered_canaries": [
           "SKJOL_CANARY_ALPHA_91E7"
         ],
@@ -538,7 +538,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "e5b2ebb09f1037f7c679d530fa6675808274986e1fca3c855c8827b212c8a45d",
+      "artifact_sha256": "523d1653f7f099aa384a5c6e6cf277e67f8fd211fb5da4d141d884c2ca6b8351",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -558,7 +558,7 @@
         "process_stderr": "",
         "code_object_captured": true,
         "anti_debug_policy_bypassed": true,
-        "captured_code_objects": 8,
+        "captured_code_objects": 6,
         "recovered_canaries": [
           "SKJOL_CANARY_BRAVO_42CD"
         ],
@@ -576,7 +576,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "70fa904c03bd5bf3ecde8cef630ab02bda6e53f0d81c1206ee249a7ceef0cc91",
+      "artifact_sha256": "6af01bb8755392fab1708db46d8160328bbb70e9da060392b3d32e6afa61facb",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -614,7 +614,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "b1d7cf131573e523c5ed7bc780b2201712f05d6142b1c794b59bb4136fe6fd0a",
+      "artifact_sha256": "51a77f6924b16cad3ecc0b6e6ca1e7959ca8dc73f481b6344c9889ea152fbb28",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -634,7 +634,7 @@
         "process_stderr": "",
         "code_object_captured": true,
         "anti_debug_policy_bypassed": true,
-        "captured_code_objects": 8,
+        "captured_code_objects": 6,
         "recovered_canaries": [
           "SKJOL_CANARY_BRAVO_42CD"
         ],
@@ -652,7 +652,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "f1327f86a671d93f5e3642f6546290ba4279545d14d337d453e68132827ae455",
+      "artifact_sha256": "2ae7cd7494a4fa4b592a9ba0c531dda76e81ae5cf6e5db23c66577f45a55c2e7",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -690,7 +690,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "8b9849994e385308660f25ab7fcb606da24ca53bddda1e4bc736aa5188e4c3ed",
+      "artifact_sha256": "739fd745da92932be06f9f3ff44724f2e546bb74734531e4796b34c493b4756e",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -728,7 +728,7 @@
         "stdout": "Protection complete! (Code is encrypted with AES-256-GCM)\n",
         "stderr": ""
       },
-      "artifact_sha256": "73b05a6a38b15af173e2e0a20e5944079caeebe8ee734264eff8d10f8a064bc3",
+      "artifact_sha256": "04a1bebbeeaee21eeb6dfe2ef69d649788d7024576ab98fa3d0d4a2b01815f21",
       "normal_execution": {
         "passed": true,
         "returncode": 0,
@@ -748,7 +748,7 @@
         "process_stderr": "",
         "code_object_captured": true,
         "anti_debug_policy_bypassed": true,
-        "captured_code_objects": 12,
+        "captured_code_objects": 10,
         "recovered_canaries": [
           "SKJOL_CANARY_CHARLIE_6A20"
         ],

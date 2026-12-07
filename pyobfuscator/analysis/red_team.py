@@ -31,7 +31,7 @@ class RedTeamAnalyzer:
         """Calculates Shannon Entropy of a string."""
         if not data:
             return 0.0
-        entropy = 0
+        entropy = 0.0
         for count in Counter(data).values():
             p = count / len(data)
             entropy -= p * math.log2(p)

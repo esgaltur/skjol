@@ -4,6 +4,22 @@ All notable changes to Skjol will be documented in this file.
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-07
+
+### Breaking Changes
+
+- **Removed legacy payload formats**: Generated portable (`PYO00005`) and PYD (`PYD00004`) runtimes now strictly validate and execute only the current JSON-metadata formats. Legacy `PYO00001`–`PYO00004` / `PYD00001`–`PYD00003` payloads and legacy XOR descrambling fallbacks have been removed.
+- **Removed custom cipher fallback**: `CryptoEngine` now strictly requires the `cryptography` package (`AES-256-GCM`) and an exact 32-byte key. Missing `cryptography` fails closed instead of falling back to an unauthenticated custom cipher.
+- **Fail-closed licensing and policy enforcement**: Online license validation now denies execution on network errors, HTTP errors, invalid responses, or non-HTTPS remote URLs unless `--allow-offline-license` is explicitly configured for transport/offline failures (HTTP rejections always fail closed). Invalid expiration dates and failed domain lookups now deny execution.
+
+### Security Hardening
+
+- **Eliminated `eval()` on protected metadata**: Replaced executable metadata parsing with strict schema-validated JSON parsing, bounded zlib decompression (64 MiB cap with trailing-data rejection), and AES-GCM header authentication (AAD).
+- **Safe atomic artifact publication**: Added `pyobfuscator/infrastructure/secure_files.py` for atomic writes, rejection of source/output path overlap, staged directory protection with rollback on failure, and non-zero failure when requested native `.pyd`/`.so` builds fail.
+- **CLI & backend policy validation**: Added `--license-server` and `--allow-offline-license` flags, build-time HTTPS enforcement (loopback HTTP allowed for local development), rejection of non-positive `--expire-days`, and explicit rejection of unsupported policies on PYD and Rust backends.
+- **Comment injection sanitization**: Sanitized filenames and license strings embedded into generated loader comments.
+- **White-box padding validation**: Fixed `_wbc_decrypt` to validate and strip PKCS#7 padding before decompression.
+
 ### Changed
 
 - Renamed the project, repository, distribution, public module, CLI command,
@@ -13,9 +29,11 @@ All notable changes to Skjol will be documented in this file.
 - Added cryptographic-agility and hybrid post-quantum migration goals to the
   roadmap. AES-256-GCM remains the authenticated payload cipher.
 - Replaced the synthetic resistance score with a reproducible multi-fixture
-  evaluation of static recovery and Python runtime-interposition attacks.
+  evaluation of static recovery and Python runtime-interposition attacks
+  (updated to interpose `json.loads` after removing `eval()`).
 - Made virtualized encrypted artifacts use their distributed runtime VM instead
   of requiring the Skjol package to be installed on the target machine.
+- Resolved all Flake8, Mypy, and Bandit (`-ll`) static analysis findings across the codebase.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).

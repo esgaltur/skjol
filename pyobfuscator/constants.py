@@ -19,8 +19,8 @@ RUNTIME_ENTRY_POINT = "__skjol__"
 class RuntimeConstants:
     """Constants used by the runtime protection module."""
 
-    MAGIC = b'PYO00004'  # Magic header (v4 = advanced protection)
-    VERSION = b'\x00\x04'
+    MAGIC = b'PYO00005'  # Magic header (v5 = JSON metadata and authenticated format)
+    VERSION = b'\x00\x05'
     DEFAULT_FILENAME = '<protected>'
 
     # Key wiping configuration

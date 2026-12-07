@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import List, Tuple, Dict, Optional, Iterable, Callable
 import logging
 
+from .secure_files import atomic_write_text
+
 logger = logging.getLogger(__name__)
 
 
@@ -23,7 +25,7 @@ class LocalFileSystem:
 
     def write_text(self, path: Path, content: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding='utf-8')
+        atomic_write_text(path, content)
 
     def exists(self, path: Path) -> bool:
         return path.exists()

@@ -23,6 +23,11 @@ from .constants import (
     RUNTIME_MODULE_PREFIX,
 )
 from .obfuscator import Obfuscator
+from .infrastructure.secure_files import (
+    atomic_write_text,
+    validate_directory_output,
+    validate_file_output,
+)
 
 
 def load_config(config_path: Path) -> Dict[str, Any]:
@@ -46,7 +51,7 @@ def _load_toml(content: str) -> Dict[str, Any]:
         return tomllib.loads(content)
     except ImportError:
         try:
-            import tomli
+            import tomli  # type: ignore[import-not-found]
             return tomli.loads(content)
         except ImportError:
             print("Warning: TOML config requires Python 3.11+ or 'tomli' package", file=sys.stderr)
@@ -202,6 +207,7 @@ class DirectoryObfuscationWorkflow:
         self._reporter = reporter or DirectoryResultReporter()
 
     def run(self) -> int:
+        validate_directory_output(self._input_path, self._output_path)
         self._output_path.mkdir(parents=True, exist_ok=True)
         encrypted = bool(self._obfuscator.config.get('encrypt_code'))
         self._reporter.print_start(
@@ -229,11 +235,16 @@ class DirectoryObfuscationWorkflow:
                 exclude_patterns=self._options.exclude_patterns,
             )["files"]
         backend = self._native_backend() if self._uses_pyd_backend() else self._obfuscator
+        protection_options: Dict[str, Any] = {
+            'recursive': self._options.recursive,
+            'exclude_patterns': self._options.exclude_patterns,
+        }
+        if self._uses_pyd_backend():
+            protection_options['source_transform'] = self._obfuscator.obfuscate_source
         result = backend.protect_directory(
             self._input_path,
             self._output_path,
-            recursive=self._options.recursive,
-            exclude_patterns=self._options.exclude_patterns,
+            **protection_options,
         )
         return result['files']
 
@@ -372,6 +383,12 @@ def _add_obfuscate_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument('--license-info', type=str, default=DEFAULT_LICENSE)
     parser.add_argument('--expire-days', type=int)
     parser.add_argument('--bind-machine', action='store_true')
+    parser.add_argument('--license-server', help='HTTPS license validation URL (HTTP only on loopback)')
+    parser.add_argument(
+        '--allow-offline-license',
+        action='store_true',
+        help='Explicitly allow execution when the license server is unavailable',
+    )
     parser.add_argument('--parallel', action='store_true', help='Enable parallel file processing')
     parser.add_argument('--workers', type=int, default=None, help='Number of parallel workers')
     parser.add_argument('-v', '--verbose', action='store_true', help=HELP_VERBOSE)
@@ -413,6 +430,9 @@ def _create_obfuscator(parsed: argparse.Namespace) -> Obfuscator:
             'license_info': getattr(parsed, 'license_info', DEFAULT_LICENSE),
             'expiration_date': expiration_date,
             'allowed_machines': allowed_machines,
+            'enable_network_check': bool(getattr(parsed, 'license_server', None)),
+            'license_server_url': getattr(parsed, 'license_server', None),
+            'allow_offline_license': getattr(parsed, 'allow_offline_license', False),
             'rename_variables': not parsed.no_rename_vars,
             'rename_functions': not parsed.no_rename_funcs,
             'rename_classes': not parsed.no_rename_classes,
@@ -448,6 +468,7 @@ class SingleFileObfuscationWorkflow:
 
     def run(self) -> int:
         target_path = self._resolve_target_path()
+        validate_file_output(self._input_path, target_path)
         _warn_if_local_imports(self._input_path)
         self._print_start()
         if self._is_encrypted():
@@ -487,14 +508,17 @@ class SingleFileObfuscationWorkflow:
             source,
             self._input_path.name,
         )
-        target_path.write_text(protected, encoding='utf-8')
         runtime_path = self._python_runtime_path(target_path)
-        runtime_path.write_text(runtime, encoding='utf-8')
+        atomic_write_text(runtime_path, runtime)
+        atomic_write_text(target_path, protected)
         self._print_output(target_path, runtime_path)
         print("Protection complete! (Code is encrypted with AES-256-GCM)")
 
     def _python_runtime_path(self, target_path: Path) -> Path:
-        runtime_id = self._obfuscator.runtime_protector.runtime_id
+        protector = self._obfuscator.runtime_protector
+        if protector is None:
+            raise RuntimeError("Runtime protector is not initialized")
+        runtime_id = protector.runtime_id
         return target_path.parent / f"{RUNTIME_MODULE_PREFIX}{runtime_id}.py"
 
     def _obfuscate(self, target_path: Path) -> None:
@@ -586,6 +610,8 @@ def _merge_config(parsed: argparse.Namespace, config: Dict[str, Any]) -> argpars
         'no_string_obfuscation': 'no_string_obfuscation',
         'verbose': 'verbose',
         'runtime': 'runtime',
+        'license_server': 'license_server',
+        'allow_offline_license': 'allow_offline_license',
     }
 
     for config_key, attr_name in config_mapping.items():
@@ -713,6 +739,9 @@ def _resolve_runtime_backend(parsed: argparse.Namespace) -> str:
 
 def _validate_runtime_selection(parsed: argparse.Namespace) -> None:
     runtime = _resolve_runtime_backend(parsed)
+    expire_days = getattr(parsed, 'expire_days', None)
+    if expire_days is not None and expire_days <= 0:
+        raise ValueError("--expire-days must be a positive integer")
     if getattr(parsed, 'no_encrypt', False) and runtime != 'python':
         raise ValueError(f"--runtime {runtime} cannot be combined with --no-encrypt")
     if runtime != 'rust':
@@ -722,6 +751,8 @@ def _validate_runtime_selection(parsed: argparse.Namespace) -> None:
         unsupported.append('--expire-days')
     if getattr(parsed, 'bind_machine', False):
         unsupported.append('--bind-machine')
+    if getattr(parsed, 'license_server', None):
+        unsupported.append('--license-server')
     if unsupported:
         raise ValueError(
             "Rust runtime does not yet support " + ", ".join(unsupported)
@@ -773,6 +804,9 @@ def _handle_protect(parsed: argparse.Namespace) -> int:
         print(f"Error: Input path does not exist: {input_path}", file=sys.stderr)
         return 1
 
+    if parsed.expire_days is not None and parsed.expire_days <= 0:
+        print("Error: --expire-days must be a positive integer", file=sys.stderr)
+        return 1
     expire_date = datetime.now() + timedelta(days=parsed.expire_days) if parsed.expire_days else None
     allowed = [PydRuntimeProtector.get_machine_id()] if parsed.bind_machine else []
 

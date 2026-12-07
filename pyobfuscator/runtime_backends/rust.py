@@ -15,6 +15,13 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from ..artifacts import NativeArtifactBuilder, ProtectedArtifact
 from ..constants import DEFAULT_EXCLUDE_PATTERNS
+from ..infrastructure.secure_files import (
+    atomic_write_bytes,
+    atomic_write_text,
+    publish_directory,
+    validate_directory_output,
+    validate_file_output,
+)
 from .protocol import RuntimeBuildResult
 
 if TYPE_CHECKING:
@@ -128,7 +135,7 @@ class RustRuntimeCompiler:
                 )
             member = candidates[0]
             destination = output_dir / Path(member).name
-            destination.write_bytes(archive.read(member))
+            atomic_write_bytes(destination, archive.read(member))
             return destination
 
     @staticmethod
@@ -165,6 +172,7 @@ class RustRuntimeBackend:
         )
 
     def protect_file(self, input_path: Path, output_path: Path) -> RuntimeBuildResult:
+        validate_file_output(input_path, output_path)
         source = input_path.read_text(encoding="utf-8")
         artifact = self.protect_source(source, input_path.name)
         with tempfile.TemporaryDirectory(prefix="skjol-native-output-") as temporary:
@@ -172,8 +180,8 @@ class RustRuntimeBackend:
             build = self.compiler.build(artifact.module_name, self.root_key, staging)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             destination = output_path.parent / build.extension_path.name
-            shutil.copy2(build.extension_path, destination)
-            output_path.write_text(artifact.launcher, encoding="utf-8")
+            atomic_write_bytes(destination, build.extension_path.read_bytes())
+            atomic_write_text(output_path, artifact.launcher)
         return RuntimeBuildResult(
             module_name=build.module_name,
             extension_path=destination,
@@ -189,6 +197,7 @@ class RustRuntimeBackend:
         recursive: bool,
         exclude_patterns: Optional[list[str]],
     ) -> dict[str, Any]:
+        validate_directory_output(input_path, output_path)
         patterns = (exclude_patterns or []) + DEFAULT_EXCLUDE_PATTERNS
         files = self.obfuscator.file_processor.collect_python_files(input_path, recursive, patterns)
         self.obfuscator._collect_directory_definitions(files)
@@ -208,8 +217,7 @@ class RustRuntimeBackend:
                 runtime_directories.add(target.parent)
             for directory in runtime_directories:
                 shutil.copy2(build.extension_path, directory / build.extension_path.name)
-            output_path.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(staging / "output", output_path, dirs_exist_ok=True)
+            publish_directory(staging / "output", output_path)
 
         return {
             "files": {str(relative): "success" for relative in launchers},
@@ -228,6 +236,10 @@ class RustRuntimeBackend:
             unsupported.append("white-box payload encryption")
         if self.obfuscator.config.get("code_virtualization"):
             unsupported.append("code virtualization")
+        if self.obfuscator.config.get("enable_network_check") or self.obfuscator.config.get("license_server_url"):
+            unsupported.append("network license validation")
+        if self.obfuscator.config.get("enable_vm_detection"):
+            unsupported.append("VM detection")
         if unsupported:
             raise RustRuntimeError(
                 "Rust runtime does not yet support: " + ", ".join(unsupported)

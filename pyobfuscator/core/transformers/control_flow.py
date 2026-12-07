@@ -8,7 +8,10 @@ Provides techniques for obscuring the logical flow of Python code.
 import ast
 import random
 import string
-from typing import List, Tuple, Optional
+from typing import TYPE_CHECKING, List, Tuple, Optional
+
+if TYPE_CHECKING:
+    from ..pipeline import TransformationContext
 
 from .base import BaseTransformer
 from ..registry import TransformerRegistry
@@ -166,7 +169,7 @@ class ControlFlowFlattener(BaseTransformer):
             
         ifs.sort(key=lambda x: x[0])
         
-        if_stmt = None
+        if_stmt: Optional[ast.If] = None
         for state_id, body in reversed(ifs):
             test = ast.Compare(
                 left=ast.Name(id=state_var, ctx=ast.Load()),
@@ -185,6 +188,9 @@ class ControlFlowFlattener(BaseTransformer):
             value=ast.Constant(value=first_state)
         )
         
+        if if_stmt is None:
+            return node
+
         while_loop = ast.While(
             test=ast.Compare(
                 left=ast.Name(id=state_var, ctx=ast.Load()),

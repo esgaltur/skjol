@@ -19,6 +19,7 @@ Features:
 
 import base64
 import hashlib
+import json
 import marshal
 import os
 import shutil
@@ -29,11 +30,19 @@ import tempfile
 import zlib
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Tuple, Dict, Any, List
+from typing import Optional, Tuple, Dict, Any, List, Callable
 
 from ._version import __version__
 from .constants import PRODUCT_NAME, RUNTIME_ENTRY_POINT, RUNTIME_MODULE_PREFIX
 from .crypto import CryptoEngine, get_machine_id
+from .infrastructure.secure_files import (
+    atomic_write_bytes,
+    atomic_write_text,
+    publish_directory,
+    staged_directory,
+    validate_directory_output,
+    validate_file_output,
+)
 
 
 class PydRuntimeProtector:
@@ -52,9 +61,8 @@ class PydRuntimeProtector:
     - Code integrity verification
     """
 
-    MAGIC = b'PYD00003'  # Magic header for PYD-protected files (v3 = AES + advanced)
-    MAGIC_V2 = b'PYD00002'  # Legacy v2 magic for compatibility
-    VERSION = b'\x00\x03'
+    MAGIC = b'PYD00004'  # JSON metadata and authenticated format header
+    VERSION = b'\x00\x04'
 
     # Default filename constants
     DEFAULT_FILENAME = '<protected>'
@@ -100,7 +108,7 @@ class PydRuntimeProtector:
             domain_lock: List of allowed domain names (for web apps)
         """
         self.license_info = license_info
-        self.encryption_key = encryption_key or self._generate_key()
+        self.encryption_key = self._generate_key() if encryption_key is None else encryption_key
         self.crypto = CryptoEngine(self.encryption_key)
         self.runtime_id = self._generate_runtime_id()
         self.expiration_date = expiration_date
@@ -126,7 +134,7 @@ class PydRuntimeProtector:
         """Generate a unique runtime identifier."""
         return hashlib.sha256(self.encryption_key).hexdigest()[:6]
 
-    def _compile_source(self, source: str, filename: str = None) -> bytes:
+    def _compile_source(self, source: str, filename: Optional[str] = None) -> bytes:
         """Compile Python source to bytecode."""
         if filename is None:
             filename = self.DEFAULT_FILENAME
@@ -136,15 +144,19 @@ class PydRuntimeProtector:
     def _create_payload(self, bytecode: bytes, metadata: Dict[str, Any]) -> bytes:
         """Create the encrypted payload with header."""
         compressed = zlib.compress(bytecode, level=9)
-        meta_bytes = repr(metadata).encode('utf-8')
+        meta_bytes = json.dumps(
+            metadata, ensure_ascii=True, sort_keys=True, separators=(',', ':')
+        ).encode('utf-8')
+        if len(meta_bytes) > 65535:
+            raise ValueError("Protection metadata exceeds the 65,535-byte format limit")
         meta_len = struct.pack('<H', len(meta_bytes))
         payload = meta_len + meta_bytes + compressed
-        encrypted = self.crypto.encrypt(payload)
+        encrypted = self.crypto.encrypt(payload, self.MAGIC + self.VERSION)
         data_len = struct.pack('<I', len(encrypted))
         checksum = hashlib.sha256(encrypted).digest()[:16]
         return self.MAGIC + self.VERSION + data_len + checksum + encrypted
 
-    def protect_source(self, source: str, filename: str = None) -> Tuple[str, str, str]:
+    def protect_source(self, source: str, filename: Optional[str] = None) -> Tuple[str, str, str]:
         """
         Protect Python source code.
 
@@ -180,8 +192,10 @@ class PydRuntimeProtector:
         timestamp = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
         # Sanitize filename for comment (remove path, keep basename)
         safe_filename = Path(filename).name if filename else self.DEFAULT_FILENAME
+        safe_filename = ' '.join(safe_filename.splitlines())
+        safe_license = ' '.join(str(self.license_info).splitlines())
 
-        return f'''# {PRODUCT_NAME} {__version__} (PYD), {self.runtime_id}, {self.license_info}, {timestamp}
+        return f'''# {PRODUCT_NAME} {__version__} (PYD), {self.runtime_id}, {safe_license}, {timestamp}
 # Source: {safe_filename}
 from {RUNTIME_MODULE_PREFIX}{self.runtime_id} import {RUNTIME_ENTRY_POINT}
 {RUNTIME_ENTRY_POINT}(__name__, __file__, b'{encoded_payload}')
@@ -207,8 +221,7 @@ from {RUNTIME_MODULE_PREFIX}{self.runtime_id} import {RUNTIME_ENTRY_POINT}
             'err_debug': repr(self.ERR_DEBUG_DETECTED),
             'err_expired': repr(self.ERR_LICENSE_EXPIRED),
             'err_domain': repr(self.ERR_DOMAIN_UNAUTHORIZED),
-            'magic_v2': self.MAGIC_V2.decode(),
-            'magic_v3': self.MAGIC.decode(),
+            'magic': self.MAGIC.decode(),
             'runtime_id': self.runtime_id,
             'salt_size': '16',
             'nonce_size': '12',
@@ -290,98 +303,75 @@ from {RUNTIME_MODULE_PREFIX}{self.runtime_id} import {RUNTIME_ENTRY_POINT}
         return False
     try:
         exp = datetime.fromisoformat(exp_str)
-        return datetime.now() > exp
-    except:
-        return False
+        now = datetime.now(exp.tzinfo) if exp.tzinfo else datetime.now()
+        return now > exp
+    except (ValueError, TypeError, OverflowError):
+        return True
 
 # ============== Domain Lock ==============
 {cdef_bint}_check_domain({param_list}domains):
     """Check if running on allowed domain."""
-    {local_str}hostname, fqdn, d
     if not domains:
         return True
     try:
-        hostname = socket.gethostname().lower()
-        fqdn = socket.getfqdn().lower()
+        hosts = (socket.gethostname().lower().rstrip('.'), socket.getfqdn().lower().rstrip('.'))
         for d in domains:
-            d = d.lower()
-            if d in hostname or d in fqdn:
+            d = d.lower().rstrip('.')
+            if d and any(host == d or host.endswith('.' + d) for host in hosts):
                 return True
         return False
-    except:
-        return True
+    except (OSError, AttributeError, TypeError):
+        return False
 
 # ============== Crypto Functions ==============
-{cdef_bytes}_pbkdf2_sha256({param_bytes}password, {param_bytes}salt, {param_int}iterations, {param_int}dklen):
-    """Pure Python PBKDF2-HMAC-SHA256."""
-    {local_bytes}dk, u, result
-    {local_int}block_num
-    dk = b''
-    block_num = 1
-    
-    while len(dk) < dklen:
-        u = hmac.new(password, salt + struct.pack('>I', block_num), hashlib.sha256).digest()
-        result = u
-        for _ in range(iterations - 1):
-            u = hmac.new(password, u, hashlib.sha256).digest()
-            result = bytes(x ^ y for x, y in zip(result, u))
-        dk += result
-        block_num += 1
-    return dk[:dklen]
-
 {cdef_bytes}_derive_key({param_bytes}key, {param_bytes}salt):
-    """Derive decryption key using PBKDF2."""
-    if _HAS_CRYPTO:
-        kdf = PBKDF2HMAC(
-            algorithm=hashes.SHA256(),
-            length=_KEY_SIZE,
-            salt=salt,
-            iterations=_ITERATIONS,
-        )
-        return kdf.derive(key)
-    return _pbkdf2_sha256(key, salt, _ITERATIONS, _KEY_SIZE)
+    return hashlib.pbkdf2_hmac('sha256', key, salt, _ITERATIONS, dklen=_KEY_SIZE)
 
-{cdef_bytes}_generate_keystream({param_bytes}key, {param_bytes}nonce, {param_int}length):
-    """Generate keystream using counter mode."""
-    {local_int}counter
-    keystream = bytearray()
-    counter = 0
-    
-    while len(keystream) < length:
-        block = hashlib.sha256(key + nonce + struct.pack('<Q', counter)).digest()
-        keystream.extend(block)
-        counter += 1
-    return bytes(keystream[:length])
-
-{cdef_bytes}_decrypt({param_bytes}data, {param_bytes}master_key):
-    """Decrypt AES-256-GCM encrypted data."""
-    {local_bytes}salt, nonce, ciphertext, key, ct, tag, auth_key, expected_tag
+{cdef_bytes}_decrypt({param_bytes}data, {param_bytes}master_key, {param_bytes}associated_data):
+    if len(data) < _SALT_SIZE + _NONCE_SIZE + 16:
+        raise RuntimeError(_ERR_INVALID)
     salt = data[:_SALT_SIZE]
     nonce = data[_SALT_SIZE:_SALT_SIZE + _NONCE_SIZE]
     ciphertext = data[_SALT_SIZE + _NONCE_SIZE:]
     key = _derive_key(master_key, salt)
-    
-    if _HAS_CRYPTO:
-        aesgcm = AESGCM(key)
-        return aesgcm.decrypt(nonce, ciphertext, None)
-    
-    # Fallback decryption with HMAC verification
-    ct = ciphertext[:-16]
-    tag = ciphertext[-16:]
-    
-    auth_key = hashlib.sha256(key + b'auth').digest()
-    expected_tag = hmac.new(auth_key, nonce + ct, hashlib.sha256).digest()[:16]
-    
-    if not hmac.compare_digest(tag, expected_tag):
-        raise RuntimeError(_ERR_AUTH)
-    
-    keystream = _generate_keystream(key, nonce, len(ct))
-    return bytes(c ^ k for c, k in zip(ct, keystream))
+    return AESGCM(key).decrypt(nonce, ciphertext, associated_data)
+
+# ============== Strict Metadata and Decompression ==============
+def _parse_metadata(meta_bytes):
+    try:
+        meta = json.loads(meta_bytes.decode('utf-8'))
+    except (ValueError, TypeError, UnicodeDecodeError):
+        raise RuntimeError(_ERR_INVALID) from None
+    if type(meta) is not dict:
+        raise RuntimeError(_ERR_INVALID)
+    allowed_fields = {'created', 'license', 'python_version', 'checksum',
+                      'expiration', 'machines', 'anti_debug', 'domains'}
+    if any(type(key) is not str or key not in allowed_fields for key in meta):
+        raise RuntimeError(_ERR_INVALID)
+    for field in ('created', 'license', 'python_version', 'checksum'):
+        if type(meta.get(field)) is not str or len(meta[field]) > 4096:
+            raise RuntimeError(_ERR_INVALID)
+    for field in ('machines', 'domains'):
+        items = meta.get(field, [])
+        if type(items) is not list or len(items) > 128 or any(type(item) is not str or len(item) > 256 for item in items):
+            raise RuntimeError(_ERR_INVALID)
+    if type(meta.get('anti_debug', False)) is not bool:
+        raise RuntimeError(_ERR_INVALID)
+    if meta.get('expiration') is not None and type(meta.get('expiration')) is not str:
+        raise RuntimeError(_ERR_INVALID)
+    return meta
+
+{cdef_bytes}_decompress({param_bytes}data):
+    max_size = 64 * 1024 * 1024
+    decoder = zlib.decompressobj()
+    result = decoder.decompress(data, max_size + 1)
+    if len(result) > max_size or decoder.unconsumed_tail or not decoder.eof or decoder.unused_data:
+        raise RuntimeError(_ERR_CORRUPTED)
+    return result
 
 # ============== Memory Protection ==============
 {cdef_void}_secure_clear(data):
     """Clear sensitive data from memory."""
-    {local_int}i
     if isinstance(data, bytearray):
         for i in range(len(data)):
             data[i] = 0
@@ -411,30 +401,36 @@ def {RUNTIME_ENTRY_POINT}(name, file, payload):
     
     try:
         # Decode payload
-        data = base64.b64decode(payload)
-        
-        # Verify magic header (support both v2 and v3)
-        if data[:8] not in (_MAGIC_V2, _MAGIC_V3):
+        data = base64.b64decode(payload, validate=True)
+        if len(data) < 74 or len(data) > 30 + 64 * 1024 * 1024:
+            raise RuntimeError(_ERR_INVALID)
+        if data[:8] != _MAGIC or data[8:10] != b'\\x00\\x04':
             raise RuntimeError(_ERR_INVALID)
         
-        # Parse header
         dlen = struct.unpack('<I', data[10:14])[0]
+        if dlen < 44 or dlen > 64 * 1024 * 1024 or len(data) != 30 + dlen:
+            raise RuntimeError(_ERR_INVALID)
         stored_chk = data[14:30]
         enc = data[30:30+dlen]
         
         # Verify checksum
         chk = hashlib.sha256(enc).digest()[:16]
-        if chk != stored_chk:
+        if not hmac.compare_digest(chk, stored_chk):
             raise RuntimeError(_ERR_CORRUPTED)
         
         # Decrypt using AES-256-GCM
-        dec = _decrypt(enc, bytes(key_copy))
-        
-        # Parse metadata and bytecode
+        dec = _decrypt(enc, bytes(key_copy), data[:10])
+        if len(dec) < 2:
+            raise RuntimeError(_ERR_INVALID)
         mlen = struct.unpack('<H', dec[:2])[0]
+        if mlen == 0 or mlen >= len(dec) - 2:
+            raise RuntimeError(_ERR_INVALID)
         meta_bytes = dec[2:2+mlen]
-        meta = eval(meta_bytes.decode('utf-8'))
-        bc = zlib.decompress(dec[2+mlen:])
+        meta = _parse_metadata(meta_bytes)
+        version = sys.version_info
+        if meta['python_version'] != f'{{version.major}}.{{version.minor}}':
+            raise RuntimeError(_ERR_INVALID)
+        bc = _decompress(dec[2+mlen:])
         
         # ===== Security Checks =====
         
@@ -505,6 +501,7 @@ from libc.string cimport memcpy, memset
 import base64
 import hashlib
 import hmac
+import json
 import marshal
 import os
 import platform
@@ -515,14 +512,7 @@ import uuid
 import zlib
 from datetime import datetime
 
-# Try to use cryptography library, fallback to pure Python
-try:
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-    from cryptography.hazmat.primitives import hashes
-    _HAS_CRYPTO = True
-except ImportError:
-    _HAS_CRYPTO = False
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 # Embedded encryption key (obfuscated in compiled binary)
 cdef bytes _get_key():
@@ -534,8 +524,7 @@ cdef bytes _get_key():
     return bytes(key_data[:32])
 
 # Constants
-cdef bytes _MAGIC_V2 = b'{tv['magic_v2']}'
-cdef bytes _MAGIC_V3 = b'{tv['magic_v3']}'
+cdef bytes _MAGIC = b'{tv['magic']}'
 cdef bytes _KEY = _get_key()
 cdef int _SALT_SIZE = {tv['salt_size']}
 cdef int _NONCE_SIZE = {tv['nonce_size']}
@@ -611,31 +600,27 @@ setup(
         if not cleanup:
             pyx_file = output_dir / f"{RUNTIME_MODULE_PREFIX}{self.runtime_id}.pyx"
             setup_file = output_dir / self.SETUP_PY_FILENAME
-            with open(pyx_file, 'w') as f:
-                f.write(pyx_code)
-            with open(setup_file, 'w') as f:
-                f.write(setup_code)
+            atomic_write_text(pyx_file, pyx_code)
+            atomic_write_text(setup_file, setup_code)
 
         # Create temp build directory
         with tempfile.TemporaryDirectory() as tmpdir:
-            tmpdir = Path(tmpdir)
+            tmpdir_path = Path(tmpdir)
 
             # Write Cython source
-            pyx_file = tmpdir / f"{RUNTIME_MODULE_PREFIX}{self.runtime_id}.pyx"
+            pyx_file = tmpdir_path / f"{RUNTIME_MODULE_PREFIX}{self.runtime_id}.pyx"
 
-            with open(pyx_file, 'w') as f:
-                f.write(pyx_code)
+            atomic_write_text(pyx_file, pyx_code)
 
             # Write setup.py
-            setup_file = tmpdir / self.SETUP_PY_FILENAME
-            with open(setup_file, 'w') as f:
-                f.write(setup_code)
+            setup_file = tmpdir_path / self.SETUP_PY_FILENAME
+            atomic_write_text(setup_file, setup_code)
 
             # Build the extension
             try:
                 result = subprocess.run(
                     [sys.executable, self.SETUP_PY_FILENAME, "build_ext", "--inplace"],
-                    cwd=tmpdir,
+                    cwd=tmpdir_path,
                     capture_output=True,
                     text=True
                 )
@@ -645,15 +630,15 @@ setup(
                     return None
 
                 # Find the built .pyd file
-                for f in tmpdir.glob(f"{RUNTIME_MODULE_PREFIX}{self.runtime_id}*.pyd"):
+                for f in tmpdir_path.glob(f"{RUNTIME_MODULE_PREFIX}{self.runtime_id}*.pyd"):
                     dest = output_dir / f.name
-                    shutil.copy2(f, dest)
+                    atomic_write_bytes(dest, f.read_bytes())
                     return dest
 
                 # On Linux, look for .so file
-                for f in tmpdir.glob(f"{RUNTIME_MODULE_PREFIX}{self.runtime_id}*.so"):
+                for f in tmpdir_path.glob(f"{RUNTIME_MODULE_PREFIX}{self.runtime_id}*.so"):
                     dest = output_dir / f.name
-                    shutil.copy2(f, dest)
+                    atomic_write_bytes(dest, f.read_bytes())
                     return dest
 
             except Exception as e:
@@ -666,50 +651,43 @@ setup(
         self,
         input_path: Path,
         output_dir: Path,
-        build_pyd: bool = True
+        build_pyd: bool = True,
+        source_transform: Optional[Callable[[str], str]] = None,
     ) -> Dict[str, Any]:
-        """
-        Protect a Python file with PYD runtime.
-        """
+        """Protect one file and publish it only after every requested artifact succeeds."""
         input_path = Path(input_path)
         output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        with open(input_path, 'r', encoding='utf-8') as f:
-            source = f.read()
-
+        protected_path = output_dir / input_path.name
+        validate_file_output(input_path, protected_path)
+        source = input_path.read_text(encoding='utf-8')
+        if source_transform is not None:
+            source = source_transform(source)
         protected, pyx, setup = self.protect_source(source, str(input_path))
 
-        # Write protected file
-        protected_path = output_dir / input_path.name
-        with open(protected_path, 'w', encoding='utf-8') as f:
-            f.write(protected)
+        with staged_directory(output_dir) as staging:
+            staged_protected = staging / input_path.name
+            staged_pyx = staging / f"{RUNTIME_MODULE_PREFIX}{self.runtime_id}.pyx"
+            staged_setup = staging / self.SETUP_PY_FILENAME
+            staged_pyd: Optional[Path] = None
+            atomic_write_text(staged_protected, protected)
+            atomic_write_text(staged_pyx, pyx)
+            atomic_write_text(staged_setup, setup)
+            if build_pyd:
+                staged_pyd = self.build_pyd(staging)
+                if staged_pyd is None:
+                    raise RuntimeError("Native runtime build failed; no protected output was published")
+            publish_directory(staging, output_dir)
+            staged_paths: Dict[str, Optional[Path]] = {
+                'protected': staged_protected,
+                'pyx': staged_pyx,
+                'setup': staged_setup,
+                'pyd': staged_pyd,
+            }
 
-        result = {
-            'protected': protected_path,
-            'pyx': None,
-            'setup': None,
-            'pyd': None
+        return {
+            key: output_dir / path.name if path is not None else None
+            for key, path in staged_paths.items()
         }
-
-        # Write Cython source (for manual building)
-        pyx_path = output_dir / f"{RUNTIME_MODULE_PREFIX}{self.runtime_id}.pyx"
-        with open(pyx_path, 'w', encoding='utf-8') as f:
-            f.write(pyx)
-        result['pyx'] = pyx_path
-
-        # Write setup.py
-        setup_path = output_dir / self.SETUP_PY_FILENAME
-        with open(setup_path, 'w', encoding='utf-8') as f:
-            f.write(setup)
-        result['setup'] = setup_path
-
-        # Optionally build the .pyd
-        if build_pyd:
-            pyd_path = self.build_pyd(output_dir)
-            result['pyd'] = pyd_path
-
-        return result
 
     def _should_skip_file(self, relative_path: Path, filename: str, exclude_patterns: list) -> bool:
         """Check if a file should be skipped based on exclude patterns."""
@@ -754,39 +732,47 @@ setup(
         output_dir: Path,
         recursive: bool = True,
         exclude_patterns: Optional[list] = None,
-        build_pyd: bool = True
+        build_pyd: bool = True,
+        source_transform: Optional[Callable[[str], str]] = None,
     ) -> Dict[str, Any]:
-        """Protect all Python files in a directory."""
+        """Protect a directory without publishing partial output after a failure."""
         input_dir = Path(input_dir)
         output_dir = Path(output_dir)
+        validate_directory_output(input_dir, output_dir)
         exclude_patterns = exclude_patterns or ['__pycache__', '*.pyc', 'test_*']
 
         results: Dict[str, Any] = {'files': {}, 'pyd': None, 'pyx': None, 'setup': None}
         pattern = '**/*.py' if recursive else '*.py'
         first_file = True
 
-        for py_file in input_dir.glob(pattern):
-            relative = py_file.relative_to(input_dir)
+        with staged_directory(output_dir) as staging:
+            for py_file in input_dir.glob(pattern):
+                relative = py_file.relative_to(input_dir)
+                if self._should_skip_file(relative, py_file.name, exclude_patterns):
+                    continue
+                try:
+                    out_subdir = staging / relative.parent
+                    file_result = self.protect_file(
+                        py_file,
+                        out_subdir,
+                        build_pyd=first_file and build_pyd,
+                        source_transform=source_transform,
+                    )
+                    results['files'][str(relative)] = 'success'
+                    if first_file:
+                        self._copy_runtime_files(file_result, staging, results)
+                        first_file = False
+                except Exception as e:
+                    results['files'][str(relative)] = f'error: {e}'
 
-            if self._should_skip_file(relative, py_file.name, exclude_patterns):
-                continue
+            if any(result != 'success' for result in results['files'].values()):
+                results.update({'pyd': None, 'pyx': None, 'setup': None})
+                return results
+            publish_directory(staging, output_dir)
 
-            try:
-                out_subdir = output_dir / relative.parent
-                file_result = self.protect_file(
-                    py_file,
-                    out_subdir,
-                    build_pyd=first_file and build_pyd
-                )
-                results['files'][str(relative)] = 'success'
-
-                if first_file:
-                    self._copy_runtime_files(file_result, output_dir, results)
-                    first_file = False
-
-            except Exception as e:
-                results['files'][str(relative)] = f'error: {e}'
-
+        for key in ('pyd', 'pyx', 'setup'):
+            if results[key] is not None:
+                results[key] = output_dir / results[key].name
         return results
 
     def create_fallback_py_runtime(self, output_dir: Path) -> Path:
@@ -805,11 +791,12 @@ setup(
         runtime_code = f'''# {PRODUCT_NAME} Runtime Module - {tv['runtime_id']}
 # Pure Python fallback with AES-256-GCM encryption
 # Advanced protection: anti-debug, expiration, machine binding
-# Install cryptography package for better performance: pip install cryptography
+# Requires the cryptography package for AES-256-GCM
 
 import base64
 import hashlib
 import hmac
+import json
 import marshal
 import os
 import platform
@@ -820,18 +807,10 @@ import uuid
 import zlib
 from datetime import datetime
 
-# Try to use cryptography library, fallback to pure Python
-try:
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-    from cryptography.hazmat.primitives import hashes
-    _HAS_CRYPTO = True
-except ImportError:
-    _HAS_CRYPTO = False
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 # Constants
-_MAGIC_V2 = b'{tv['magic_v2']}'
-_MAGIC_V3 = b'{tv['magic_v3']}'
+_MAGIC = b'{tv['magic']}'
 _KEY = base64.b64decode('{key_encoded}')
 _SALT_SIZE = {tv['salt_size']}
 _NONCE_SIZE = {tv['nonce_size']}
@@ -858,6 +837,5 @@ _SERIAL_HEADER = {tv['serial_header']}
 '''
         runtime_path = output_dir / f'{RUNTIME_MODULE_PREFIX}{self.runtime_id}.py'
         output_dir.mkdir(parents=True, exist_ok=True)
-        with open(runtime_path, 'w', encoding='utf-8') as f:
-            f.write(runtime_code)
+        atomic_write_text(runtime_path, runtime_code)
         return runtime_path
